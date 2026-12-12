@@ -55,6 +55,12 @@ Docker), ускоряя написание статьи за счёт кэша �
   **аспирант** (полный доступ: дополнительно правка правил в SQLite,
   ИИ-генерация, регистрации и патенты, сборка диссертации, выгрузка
   отчёта). Роль выбирается на панели инструментов.
+- **Система плагинов**: модуль `phdblender.plugins` позволяет студенту
+  и аспиранту расширять программу своими .py плагинами — новые вкладки
+  UI, кнопки панели инструментов, оформления (QSS-темы) и преобразования
+  текста статьи. Плагины ищутся в каталоге `plugins/`, в каталоге из
+  переменной `PHDBLENDER_PLUGINS` и в `~/.phdblender/plugins`; сломанный
+  плагин не влияет на работу программы.
 
 ## Установка
 
@@ -188,6 +194,38 @@ python -m phdblender ui
 n-грамм, клише и сравнение с локальным корпусом), а не замена «Антиплагиату»
 и рецензии.
 
+## Плагины (расширение UI)
+
+Плагин — обычный .py файл с функцией `register(api)` и словарём
+`PLUGIN_META`. Пример — `plugins/example_theme.py` (вкладка «Статистика
+текста», темы «Сепия»/«Тёмная», преобразование текста):
+
+```python
+PLUGIN_META = {"name": "Мой плагин", "version": "1.0",
+               "description": "что делает"}
+
+def register(api):
+    api.register_tab("Моя вкладка", lambda window: MyWidget(window))
+    api.register_tab("Правка правил", lambda window: MyPanel(window),
+                     required_feature="edit_rules")  # только аспирант
+    api.register_toolbar_action("Кнопка", lambda window: window.refresh_metrics())
+    api.register_theme("Сепия", "QWidget { background: #fdf6e3; }")
+    api.register_text_transform("верхний регистр", str.upper)
+```
+
+Точки расширения:
+
+| Метод API | Что добавляет |
+|---|---|
+| `register_tab(title, factory, required_feature=None)` | вкладку; `factory(window) -> QWidget`; `required_feature` ограничивает видимость ролью |
+| `register_toolbar_action(label, callback)` | кнопку панели инструментов |
+| `register_theme(name, stylesheet)` | оформление в меню «Плагины → Оформление» |
+| `register_text_transform(name, function)` | преобразование текста в меню «Плагины → Преобразования текста» |
+
+Меню **«Плагины»** на панели инструментов содержит выбор оформления,
+преобразования текста и список загруженных плагинов с ошибками.
+Ошибочный плагин не прерывает запуск — сообщение попадает в отчёт.
+
 ## Управление правилами
 
 Правила редактируются обычным SQL:
@@ -229,16 +267,18 @@ src/phdblender/      пакет: rules_db, generator, md2docx, latexlite, cli,
                      ipdocs (регистрации программ и патенты),
                      dissertation (сборка диссертации из исходников),
                      docx_formatter (форматирование готового .docx),
-                     roles (роли: студент и аспирант)
+                     roles (роли: студент и аспирант),
+                     plugins (система плагинов UI)
 src/phdblender/ui/   PyQt-редактор: main_window, ai_panel (ИИ-вкладка),
                      ip_panel (регистрации и патенты),
                      dissertation_panel (сборка диссертации),
                      format_panel (форматирование DOCX),
                      score_widgets
+plugins/             .py плагины UI (пример: example_theme.py)
 scripts/              извлечение правил из TemplateFCSVSU.doc
 data/VAKrules/        исходный шаблон .doc и дамп структуры
 data/papers/          статьи в Markdown и сконвертированные .docx
-tests/                pytest: 100 тестов
+tests/                pytest: 132 теста
 ```
 
 ## Тесты

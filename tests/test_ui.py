@@ -304,6 +304,77 @@ def test_dissertation_plan_from_panel(window):
     assert plan.reviews_count == 0
 
 
+# ------------------------------------------------------------------ plugins
+
+PLUGIN_FILE = """\
+import PyQt6.QtWidgets as QtWidgets
+
+PLUGIN_META = {"name": "Test Plugin", "version": "1.0",
+               "description": "тест"}
+
+def register(api):
+    api.register_theme("Тест-тема", "QWidget {}")
+    api.register_tab("Тест-вкладка", lambda window: QtWidgets.QWidget())
+    api.register_tab("Правка правил", lambda window: QtWidgets.QWidget(),
+                     required_feature="edit_rules")
+    api.register_toolbar_action("Тест-кнопка", lambda window: None)
+    api.register_text_transform("верх", str.upper)
+"""
+
+BROKEN_PLUGIN_FILE = "raise RuntimeError('бум')\n"
+
+
+def test_main_window_loads_plugins(qapp, tmp_path):
+    plugin = tmp_path / "test_plugin.py"
+    plugin.write_text(PLUGIN_FILE, encoding="utf-8")
+    win = ui.MainWindow(db_path=tmp_path / "rules.db", plugin_paths=[plugin])
+    try:
+        manager = win.plugin_manager
+        assert manager.plugins[0].name == "Test Plugin"
+        assert not manager.errors
+        assert "Тест-тема" in manager.themes
+        assert "верх" in manager.text_transforms
+        tabs = {win.tabs.tabText(i) for i in range(win.tabs.count())}
+        assert "Тест-вкладка" in tabs
+        labels = [action.text() for action in win.toolbar.actions()]
+        assert "Тест-кнопка" in labels
+    finally:
+        win.close()
+
+
+def test_plugin_tab_respects_role(qapp, tmp_path):
+    plugin = tmp_path / "test_plugin.py"
+    plugin.write_text(PLUGIN_FILE, encoding="utf-8")
+    win = ui.MainWindow(db_path=tmp_path / "rules.db", plugin_paths=[plugin])
+    try:
+        indexes = {win.tabs.tabText(i): i for i in range(win.tabs.count())}
+        assert win.tabs.isTabVisible(indexes["Тест-вкладка"])
+        assert not win.tabs.isTabVisible(indexes["Правка правил"])
+        win.role_combo.setCurrentIndex(1)  # аспирант
+        assert win.tabs.isTabVisible(indexes["Правка правил"])
+    finally:
+        win.close()
+
+
+def test_main_window_tolerates_broken_plugin(qapp, tmp_path):
+    broken = tmp_path / "broken.py"
+    broken.write_text(BROKEN_PLUGIN_FILE, encoding="utf-8")
+    good = tmp_path / "good.py"
+    good.write_text(
+        "def register(api):\n"
+        "    api.register_theme('Хорошая', 'QWidget {}')\n",
+        encoding="utf-8")
+    win = ui.MainWindow(db_path=tmp_path / "rules.db",
+                        plugin_paths=[broken, good])
+    try:
+        assert len(win.plugin_manager.errors) == 1
+        assert "Хорошая" in win.plugin_manager.themes
+        assert [info.name for info in win.plugin_manager.plugins] == ["good"]
+        assert win.role_profile.role is roles.Role.STUDENT
+    finally:
+        win.close()
+
+
 def test_dissertation_panel_init_package(window, tmp_path):
     panel = window.dissertation_panel
     src = tmp_path / "sources"

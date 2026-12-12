@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -34,11 +35,12 @@ from PyQt6.QtWidgets import (
     QTabWidget,
     QTextBrowser,
     QToolBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from .. import metrics, roles, rules_db
+from .. import metrics, plugins, roles, rules_db
 from ..docstore import get_cache
 from ..generator import generate_skeleton
 from ..md2docx import check_figures, convert_markdown
@@ -88,7 +90,7 @@ class ReferenceDialog(QDialog):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, db_path=DEFAULT_DB):
+    def __init__(self, db_path=DEFAULT_DB, plugin_paths=None):
         super().__init__()
         self.setWindowTitle("PhdBlender — редактор статьи ВАК")
         self.resize(1320, 820)
@@ -98,6 +100,10 @@ class MainWindow(QMainWindow):
         self.last_result = None
         self._profiles = rules_db.profiles(self.conn) or ["template", "journal"]
         self.role_profile = roles.default_profile()
+        self.plugin_manager = plugins.PluginManager(
+            search_paths=plugin_paths if plugin_paths is not None
+            else plugins.default_plugin_dirs())
+        self._plugin_tabs = []
 
         self._build_toolbar()
         self._build_splitter()
@@ -115,6 +121,7 @@ class MainWindow(QMainWindow):
         self.editor.textChanged.connect(self._debounce.start)
 
         self._apply_role_permissions()
+        self._load_plugins()
 
     def _on_text_changed(self):
         self.refresh_metrics()
@@ -155,6 +162,13 @@ class MainWindow(QMainWindow):
             self.role_combo.addItem(roles.ROLE_LABELS[role], userData=role)
         self.role_combo.currentIndexChanged.connect(self._on_role_changed)
         bar.addWidget(self.role_combo)
+
+        bar.addSeparator()
+        self.plugin_menu_button = QToolButton()
+        self.plugin_menu_button.setText("Плагины")
+        self.plugin_menu_button.setPopupMode(
+            QToolButton.ToolButtonPopupMode.InstantPopup)
+        bar.addWidget(self.plugin_menu_button)
 
     # ------------------------------------------------------------ splitter
 
@@ -442,6 +456,9 @@ class MainWindow(QMainWindow):
         for action in self.toolbar.actions():
             if action.text() == "ИИ-генерация":
                 action.setEnabled(self.role_profile.can("ai_generation"))
+        for index, feature in getattr(self, "_plugin_tabs", []):
+            visible = feature is None or self.role_profile.can(feature)
+            self._set_tab_visible(index, visible)
 
     def _set_tab_visible(self, index, visible):
         self.tabs.setTabVisible(index, visible)
@@ -449,6 +466,86 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _find_layout_buttons(widget):
         return widget.findChildren(QPushButton)
+
+    # -------------------------------------------------------------- plugins
+
+    def _load_plugins(self):
+        """Загрузить плагины и применить их регистрации к окну."""
+        self.plugin_manager.load_all()
+        self._apply_plugin_registrations()
+
+    def _apply_plugin_registrations(self):
+        manager = self.plugin_manager
+        for registration in manager.tab_registrations:
+            try:
+                widget = registration.factory(self)
+            except Exception as exc:  # noqa: BLE001 — вкладка не роняет окно
+                manager.errors.append(plugins.PluginLoadError(
+                    registration.plugin,
+                    f"вкладка «{registration.title}»: {exc}"))
+                continue
+            if widget is None:
+                continue
+            index = self.tabs.addTab(widget, registration.title)
+            self._plugin_tabs.append((index, registration.required_feature))
+        for registration in manager.action_registrations:
+            callback = registration.callback
+
+            def run(callback=callback):
+                try:
+                    callback(self)
+                except Exception as exc:  # noqa: BLE001
+                    self.statusBar().showMessage(f"Ошибка плагина: {exc}", 6000)
+            self.toolbar.addAction(registration.label, run)
+        self._build_plugin_menu()
+        self._apply_role_permissions()
+
+    def _build_plugin_menu(self):
+        menu = QMenu(self)
+        themes_menu = menu.addMenu("Оформление")
+        themes_menu.addAction("По умолчанию", lambda: self.apply_theme(""))
+        for name in self.plugin_manager.themes:
+            themes_menu.addAction(
+                name, lambda checked=False, theme_name=name:
+                self.apply_theme(theme_name))
+        transforms_menu = menu.addMenu("Преобразования текста")
+        for name, function in self.plugin_manager.text_transforms.items():
+            transforms_menu.addAction(
+                name, lambda checked=False, fn=function:
+                self._apply_text_transform(fn))
+        menu.addSeparator()
+        menu.addAction("О загруженных плагинах…", self.show_plugins_info)
+        self.plugin_menu_button.setMenu(menu)
+
+    def apply_theme(self, name):
+        """Применить оформление плагина (QSS) или сбросить на обычный."""
+        stylesheet = self.plugin_manager.themes.get(name, "")
+        self.setStyleSheet(stylesheet)
+        self.statusBar().showMessage(
+            f"Оформление: {name or 'По умолчанию'}", 4000)
+
+    def _apply_text_transform(self, function):
+        try:
+            text = function(self.editor.toPlainText())
+        except Exception as exc:  # noqa: BLE001
+            self.statusBar().showMessage(f"Ошибка преобразования: {exc}", 6000)
+            return
+        self.editor.setPlainText(text)
+
+    def show_plugins_info(self):
+        manager = self.plugin_manager
+        lines = [f"Загружено плагинов: {len(manager.plugins)}"]
+        for info in manager.plugins:
+            description = f" — {info.description}" if info.description else ""
+            lines.append(f"  • {info.name} {info.version}{description}")
+        if manager.errors:
+            lines.append(f"Ошибок загрузки: {len(manager.errors)}")
+            for error in manager.errors:
+                lines.append(f"  ! {error.path}: {error.message}")
+        if not manager.plugins and not manager.errors:
+            lines.append("Положите .py файл в каталог plugins/ и "
+                         "перезапустите программу.")
+        QMessageBox.information(self, "Плагины PhdBlender", "\n".join(lines))
 
     # ------------------------------------------------------------ figures
 
