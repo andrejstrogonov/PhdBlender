@@ -25,7 +25,6 @@ from ..md2docx import convert_markdown
 
 MD_FILTER = "Markdown (*.md);;Текст (*.txt);;Все файлы (*)"
 
-
 class DissertationPanel(QWidget):
     """Вкладка сборки диссертации из исходников."""
 
@@ -106,6 +105,9 @@ class DissertationPanel(QWidget):
         self.word_button = QPushButton("Конвертировать в Word")
         self.word_button.clicked.connect(self.convert_to_word)
         assemble_row.addWidget(self.word_button)
+        self.package_button = QPushButton("Собрать комплект…")
+        self.package_button.clicked.connect(self.init_package_interactive)
+        assemble_row.addWidget(self.package_button)
         self.status_label = QLabel("")
         assemble_row.addWidget(self.status_label, stretch=1)
         root.addLayout(assemble_row)
@@ -207,3 +209,45 @@ class DissertationPanel(QWidget):
                          number_sections=False)
         self.status_label.setText(f"Word-документ сохранён: {out}")
         return out
+
+    # ------------------------------------------------------ полный комплект
+
+    def init_package_interactive(self):
+        start = str(Path.cwd())
+        work_dir = QFileDialog.getExistingDirectory(
+            self, "Рабочая директория комплекта (создайте при необходимости)",
+            start)
+        if not work_dir:
+            return None
+        return self.init_package(work_dir)
+
+    def init_package(self, work_dir):
+        """Разложить все файлы и документ в рабочую директорию комплекта."""
+        self.reload_sources()
+        if not self.sources:
+            self.status_label.setText(
+                "Комплект не собран: исходники не найдены в "
+                f"{self.dir_edit.text().strip()}.")
+            return None
+        result = dissertation.init_working_dir(
+            work_dir, self.sources, plan=self.current_plan())
+        if result.markdown_path is not None and self.window is not None:
+            try:
+                docx_path = result.work_dir / "dissertation.docx"
+                convert_markdown(
+                    result.markdown_path.read_text(encoding="utf-8"),
+                    docx_path, self.window.conn,
+                    profile=self.window.current_profile(),
+                    number_sections=False)
+                result.docx_path = docx_path
+            except (OSError, ValueError, KeyError) as exc:
+                result.errors.append(f"Word не создан: {exc}")
+        self.status_label.setText(result.summary()
+                                  + ("; ошибки: " + "; ".join(result.errors)
+                                     if result.errors else ""))
+        listing = ["Рабочая директория комплекта:"]
+        for path in sorted(result.work_dir.rglob("*")):
+            if path.is_file():
+                listing.append(f"  {path.relative_to(result.work_dir)}")
+        self.preview.setPlainText("\n".join(listing))
+        return result

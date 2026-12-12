@@ -5,7 +5,12 @@
 задаётся, включать ли её и сколько единиц взять, после чего модуль
 собирает единый Markdown-документ диссертации: титульная часть,
 оглавление, введение, главы и приложения, заключение.
+
+Дополнительно модуль умеет инициализировать рабочую директорию
+комплекта: раскладывает все исходные файлы по каталогам категорий и
+сохраняет собранную диссертацию, чтобы комплект был полным сразу.
 """
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -46,6 +51,16 @@ _MATCHERS = (
 )
 
 _SOURCE_SUFFIXES = (".md", ".txt")
+
+# Каталоги категорий внутри рабочей директории комплекта.
+KIND_DIRS = {
+    ARTICLE: "articles",
+    PATENT: "patents",
+    SOFTWARE: "software",
+    REVIEW: "reviews",
+}
+
+DEFAULT_MARKDOWN_NAME = "dissertation.md"
 
 
 @dataclass(frozen=True)
@@ -218,3 +233,85 @@ def assemble_dissertation(plan, sources):
                f"phdblender.dissertation; категорий включено: "
                f"{sum(1 for items in selected.values() if items)}.*"), ""]
     return "\n".join(lines)
+
+
+# ----------------------------------------------------- working dir package
+
+@dataclass
+class PackageInitResult:
+    """Итог инициализации рабочей директории комплекта."""
+
+    work_dir: Path
+    copied: list[tuple[str, Path, Path]] = field(default_factory=list)
+    markdown_path: Path | None = None
+    docx_path: Path | None = None
+    errors: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self):
+        return not self.errors
+
+    def summary(self):
+        counts = {kind: sum(1 for kind_, _src, _dest in self.copied
+                            if kind_ == kind)
+                  for kind in KIND_ORDER}
+        parts = ", ".join(f"{KIND_LABELS[kind]}: {count}"
+                          for kind, count in counts.items())
+        text = f"Комплект: {self.work_dir} ({parts})"
+        if self.markdown_path is not None:
+            text += f"; документ: {self.markdown_path.name}"
+        if self.docx_path is not None:
+            text += f"; Word: {self.docx_path.name}"
+        return text
+
+
+def _unique_dest(dest_dir, name):
+    """Путь без коллизий: к повторному имени добавляется счётчик."""
+    candidate = dest_dir / name
+    stem = Path(name).stem
+    suffix = Path(name).suffix
+    counter = 1
+    while candidate.exists():
+        candidate = dest_dir / f"{stem}_{counter}{suffix}"
+        counter += 1
+    return candidate
+
+
+def init_working_dir(work_dir, sources, plan=None,
+                     markdown_name=DEFAULT_MARKDOWN_NAME):
+    """Инициализировать рабочую директорию комплекта диссертации.
+
+    Создаёт каталоги категорий (articles, patents, software, reviews),
+    копирует в них все исходные файлы и, если план собирается без ошибок,
+    сохраняет собранную диссертацию в Markdown. Возвращает
+    :class:`PackageInitResult` со списком скопированных файлов и ошибками.
+    """
+    work_dir = Path(work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    for kind in KIND_ORDER:
+        (work_dir / KIND_DIRS[kind]).mkdir(exist_ok=True)
+
+    result = PackageInitResult(work_dir=work_dir)
+    for source in sources:
+        if not source.path:
+            result.errors.append(f"{source.title}: у исходника нет файла")
+            continue
+        src = Path(source.path)
+        if not src.is_file():
+            result.errors.append(f"{src.name}: файл не найден")
+            continue
+        dest_dir = work_dir / KIND_DIRS[source.kind]
+        dest = _unique_dest(dest_dir, src.name)
+        shutil.copy2(src, dest)
+        result.copied.append((source.kind, src, dest))
+
+    if plan is not None:
+        check = check_plan(plan, sources)
+        if check.ok:
+            markdown = assemble_dissertation(plan, sources)
+            md_path = work_dir / markdown_name
+            md_path.write_text(markdown, encoding="utf-8")
+            result.markdown_path = md_path
+        else:
+            result.errors.extend(check.errors)
+    return result

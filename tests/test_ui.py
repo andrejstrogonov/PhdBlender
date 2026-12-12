@@ -302,3 +302,24 @@ def test_dissertation_plan_from_panel(window):
     assert plan.articles_count == 1
     assert not plan.include_reviews
     assert plan.reviews_count == 0
+
+
+def test_dissertation_panel_init_package(window, tmp_path):
+    panel = window.dissertation_panel
+    src = tmp_path / "sources"
+    src.mkdir()
+    (src / "vak_article_1.md").write_text(
+        "# Статья 1\n\nТекст статьи.\n", encoding="utf-8")
+    (src / "review_opponent_1.md").write_text(
+        "# Отзыв 1\n\nТекст отзыва.\n", encoding="utf-8")
+    panel.dir_edit.setText(str(src))
+    out = tmp_path / "package"
+    result = panel.init_package(out)
+    assert result is not None
+    assert result.markdown_path is not None
+    assert result.markdown_path.exists()
+    assert (out / "articles" / "vak_article_1.md").exists()
+    assert (out / "reviews" / "review_opponent_1.md").exists()
+    assert (out / "dissertation.docx").exists()
+    assert "Комплект" in panel.status_label.text()
+    assert "articles" in panel.preview.toPlainText()

@@ -5,6 +5,8 @@ Commands:
     show                    print rules, styles and sections of a profile
     generate                generate an article skeleton in Markdown
     convert                 convert article Markdown or txt to Word (.docx)
+    dissertation-package    initialize a working directory and copy all
+                            dissertation sources into a complete package
     ai                      talk to any OpenAI-compatible model backend
                             (models in Docker / any OpenAI API): rewrite or
                             generate documents quickly; responses are cached
@@ -17,6 +19,16 @@ import sys
 from pathlib import Path
 
 from . import rules_db
+from .dissertation import (
+    ARTICLE,
+    KIND_ORDER,
+    PATENT,
+    REVIEW,
+    SOFTWARE,
+    DissertationPlan,
+    init_working_dir,
+    load_sources,
+)
 from .docstore import get_cache
 from .generator import generate_skeleton
 from .gost_rules import GOST_PROFILE_NAMES
@@ -114,6 +126,35 @@ def cmd_package(args):
         print(f"Word document written: {path}")
     print(f"Word package created: {Path(args.out_dir)}")
     return 0
+
+
+def cmd_dissertation_package(args):
+    sources = load_sources(args.sources)
+    if not sources:
+        print(f"No .md/.txt sources found in {args.sources}")
+        return 1
+    counts = {kind: sum(1 for s in sources if s.kind == kind)
+              for kind in KIND_ORDER}
+    plan = DissertationPlan(
+        title=args.title,
+        author=args.author,
+        specialty=args.specialty,
+        include_articles=counts[ARTICLE] > 0,
+        articles_count=counts[ARTICLE],
+        include_patents=counts[PATENT] > 0,
+        patents_count=counts[PATENT],
+        include_software=counts[SOFTWARE] > 0,
+        software_count=counts[SOFTWARE],
+        include_reviews=counts[REVIEW] > 0,
+        reviews_count=counts[REVIEW],
+    )
+    result = init_working_dir(args.out, sources, plan=plan)
+    print(result.summary())
+    for kind, src, dest in result.copied:
+        print(f"  {kind}: {src} -> {dest}")
+    for error in result.errors:
+        print(f"  error: {error}")
+    return 0 if result.ok else 1
 
 
 # ------------------------------------------------------------------- ai
@@ -296,6 +337,21 @@ def build_parser():
         help="не подключаться к Neo4j/MongoDB; только создать SQLite-правила и Word-файлы",
     )
     p_package.set_defaults(func=cmd_package)
+
+    p_dpkg = sub.add_parser(
+        "dissertation-package",
+        help="инициализировать рабочую директорию и собрать комплект "
+             "диссертации из каталога исходников",
+    )
+    p_dpkg.add_argument("sources", help="каталог с исходниками .md/.txt")
+    p_dpkg.add_argument("--out", default="dissertation_package",
+                        help="рабочая директория комплекта")
+    p_dpkg.add_argument("--title",
+                        default="Диссертация на соискание учёной степени "
+                                "кандидата наук")
+    p_dpkg.add_argument("--author", default="", help="Фамилия И. О.")
+    p_dpkg.add_argument("--specialty", default="", help="2.3.1 — …")
+    p_dpkg.set_defaults(func=cmd_dissertation_package)
 
     p_ui = sub.add_parser("ui", help="открыть редактор статьи с оценкой")
     p_ui.set_defaults(func=cmd_ui)
